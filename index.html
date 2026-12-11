@@ -270,9 +270,19 @@
   </div>
 
   <div class="sidebar-section">
+    <h2>Cross-team mix <span id="cross-val" style="float:right;color:var(--purple)">20%</span></h2>
+    <input type="range" id="cross-range" min="0" max="100" step="5" value="20" style="width:100%" oninput="setCross(this.value)">
+    <div style="display:flex;align-items:center;gap:6px;margin-top:4px">
+      <input type="number" id="cross-num" min="0" max="100" step="5" value="20" style="width:60px" onchange="setCross(this.value)"> <span style="font-size:11px;color:var(--gray-400)">% of a person's work may be the other team's case type</span>
+    </div>
+    <p id="cross-note" style="font-size:11px;color:var(--gray-400);margin-top:4px">Loading shared setting…</p>
+    <p style="font-size:11px;color:var(--gray-400);margin-top:2px">Home team is the Res toggle: on = Reserve, off = Integrations. Shared accounts always stay with one person.</p>
+  </div>
+
+  <div class="sidebar-section">
     <h2>Legend</h2>
     <div class="legend-row"><span class="mbadge mbadge-ooo">OOO</span> Excluded from run</div>
-    <div class="legend-row"><span class="mbadge mbadge-res">Res</span> ~50% fewer cases</div>
+    <div class="legend-row"><span class="mbadge mbadge-res">Res</span> Reserve home team</div>
     <div class="legend-row"><span class="mbadge mbadge-bil">Bil</span> Takes Spanish cases</div>
     <div class="legend-row"><span class="mbadge mbadge-vip">VIP</span> Handles Segment A &amp; Premier</div>
     <div class="legend-row" style="margin-top:6px">
@@ -310,6 +320,7 @@
       <div class="stat-card clickable" id="sc-new"      onclick="statFilter('new')"><div class="lbl">New Assigned</div><div class="val" id="s-total">0</div><div class="sub">this run</div></div>
       <div class="stat-card prio clickable" id="sc-addon" onclick="statFilter('addon')"><div class="lbl">⚡ Add-Ons</div><div class="val" id="s-addon">0</div><div class="sub">top priority</div></div>
       <div class="stat-card prio clickable" id="sc-kiosk" onclick="statFilter('kiosk')"><div class="lbl">🚀 Reddie / Kiosk / Opera</div><div class="val" id="s-kiosk">0</div><div class="sub">flagged · assigned on creation</div></div>
+      <div class="stat-card prio clickable" id="sc-reserve" onclick="statFilter('reserve')"><div class="lbl">🍽 Reserve</div><div class="val" id="s-reserve">0</div><div class="sub">assigned on creation · split flags</div></div>
       <div class="stat-card warn clickable" id="sc-review" onclick="statFilter('review')"><div class="lbl">Needs Review</div><div class="val" id="s-review">0</div><div class="sub">not auto-assigned</div></div>
       <div class="stat-card"           id="sc-accounts"                              ><div class="lbl">Accounts</div><div class="val" id="s-accounts">0</div><div class="sub">unique</div></div>
       <div class="stat-card clickable" id="sc-spanish"  onclick="statFilter('spanish')"><div class="lbl">Spanish</div><div class="val" id="s-spanish">0</div><div class="sub">bilingual routed</div></div>
@@ -365,6 +376,7 @@ const COL = {
   LAST_PROCESSING:  "Case : Account Name : Last Processing Date",
   LAST_MODIFIED:    "Last Modified Date",
   LAST_MODIFIED_BY: "Last Modified By",
+  RECTYPE:          "Case Record Type",
 };
 
 // How long a case may sit untouched before it counts as neglected.
@@ -535,12 +547,11 @@ function typePillClass(t) {
   if (t === T_ADDON_LIKELY)    return "pill-yellow";
   if (t === T_REVIEW)          return "pill-red";
   if (t === T_NEW_INSTALL)     return "pill-blue";
-  if (t === T_KIOSK)           return "pill-purple";
+  if (t === T_KIOSK || t === "Reserve") return "pill-purple";
   return "pill-gray";
 }
 const DEFAULT_TEAM = [
   { name:"Amber McWherter",  ooo:false, reserve:false, bilingual:false, vip:false },
-  { name:"Anna Machuca",     ooo:false, reserve:false, bilingual:false, vip:false },
   { name:"Gisela Villa",     ooo:false, reserve:false, bilingual:false, vip:false },
   { name:"Raul Juarez",      ooo:false, reserve:false, bilingual:false, vip:false },
   { name:"Jonathan Cedillo", ooo:false, reserve:false, bilingual:false, vip:false },
@@ -549,6 +560,7 @@ const DEFAULT_TEAM = [
   { name:"Cristhian Anaya",  ooo:false, reserve:false, bilingual:false, vip:false },
   { name:"Enrique Mendoza",  ooo:false, reserve:false, bilingual:false, vip:false },
   { name:"Uriel Hernandez",  ooo:false, reserve:false, bilingual:false, vip:false },
+  { name:"Glenn Chacon",     ooo:false, reserve:false, bilingual:false, vip:false },
 ];
 
 // ── Segment / VIP helpers ──
@@ -582,6 +594,7 @@ function productClass(prod) {
 let team = loadTeam();
 let departed = loadDeparted();
 let reportRows = null;
+let reserveRows = [];   // Reserve-record-type cases, kept apart from the integrations pipeline
 let lastAssignments = [], lastWorkload = [], lastOooCases = [], lastUnassigned = [];
 // Accounts where ANY case is Spanish-preferred. Language belongs to the
 // merchant, not the individual case, so one Spanish case makes the whole
@@ -606,10 +619,53 @@ function loadTeam() {
         if (typeof p.reserve   !== "boolean") p.reserve   = false;
         if (typeof p.bilingual !== "boolean") p.bilingual = false;
       });
-      return arr;
+      // Roster change (Dec 2026): Anna Machuca out, Glenn Chacon in. Applied to
+      // saved teams too so existing toggles are kept.
+      const out = arr.filter(p => p.name !== "Anna Machuca");
+      if (!out.some(p => p.name === "Glenn Chacon"))
+        out.push({name:"Glenn Chacon", ooo:false, reserve:false, bilingual:false, vip:false});
+      return out;
     }
   } catch(e){}
   return JSON.parse(JSON.stringify(DEFAULT_TEAM));
+}
+// Cross-team mix: how much of a specialist's workload may come from the OTHER
+// team's case type (Reserve vs Integrations). Set by hand so it can be eased up
+// or held back; stored in this browser.
+function loadCross() {
+  try { const v = parseInt(localStorage.getItem("intg_cross_v1"), 10); if (v >= 0 && v <= 100) return v; } catch(e){}
+  return 20;
+}
+let crossShare = loadCross();
+// Shared value: settings.json sits next to the page on GitHub. When it loads,
+// it wins for everyone and the local slider is locked; to change it, edit the
+// file on GitHub. If it can't be read (opened as a local file, offline), the
+// slider works and saves to this browser instead.
+let crossShared = false;
+function lockCross(locked) {
+  ["cross-range","cross-num"].forEach(id => { const e = document.getElementById(id); if (e) e.disabled = locked; });
+  const n = document.getElementById("cross-note");
+  if (n) n.innerHTML = locked
+    ? "Shared setting for the whole team. To change it, edit <b>settings.json</b> on GitHub (pencil icon, change <b>crossShare</b>, commit) and reload this page."
+    : "Saved in this browser only (couldn't load the shared settings.json).";
+}
+function loadSharedSettings() {
+  try {
+    fetch("settings.json?t=" + Date.now(), {cache:"no-store"})
+      .then(r => r.ok ? r.json() : Promise.reject())
+      .then(j => {
+        const v = parseInt(j.crossShare, 10);
+        if (!(v >= 0 && v <= 100)) return;
+        crossShared = true; setCross(v, true); lockCross(true);
+      }).catch(() => lockCross(false));
+  } catch(e) { lockCross(false); }
+}
+function setCross(v, fromShared) {
+  v = Math.max(0, Math.min(100, parseInt(v, 10) || 0)); crossShare = v;
+  if (!fromShared && !crossShared) { try { localStorage.setItem("intg_cross_v1", String(v)); } catch(e){} }
+  const n = document.getElementById("cross-val"); if (n) n.textContent = v + "%";
+  const i = document.getElementById("cross-num"); if (i && +i.value !== v) i.value = v;
+  const r = document.getElementById("cross-range"); if (r && +r.value !== v) r.value = v;
 }
 function saveTeam() { localStorage.setItem("intg_team_v3", JSON.stringify(team)); }
 
@@ -683,7 +739,9 @@ function handleFile(input) {
   const reader = new FileReader();
   reader.onload = e => {
     try {
-      reportRows = parseReport(e.target.result);
+      const parsed = parseReport(e.target.result);
+      reserveRows = parsed.filter(r => r._isReserve);
+      reportRows  = parsed.filter(r => !r._isReserve);
       document.getElementById("upload-zone").classList.add("file-loaded");
       document.getElementById("upload-label").textContent = "✓ " + file.name;
       document.getElementById("run-btn").disabled = false;
@@ -741,6 +799,16 @@ function parseReport(buffer) {
       r[COL.ACCOUNT] = lastAcct;
     }
     r[COL.SEGMENT] = lastSeg;
+  });
+
+  // Record type is a grouping column too (Account > Record Type > Product), so
+  // it is only printed on the first row of each group.
+  let lastRt = "";
+  rows.forEach(r => {
+    const t = String(r[COL.RECTYPE]||"").trim();
+    if (!blank(t) && t.toLowerCase() !== "subtotal") lastRt = t;
+    r[COL.RECTYPE] = lastRt;
+    r._isReserve = /reserve/i.test(lastRt);
   });
 
   // Keep every row that has a real case number. A blank Product Name is a
@@ -952,7 +1020,7 @@ function runAssignments() {
   const specNames   = active.map(p => p.name);
   const bilingualSet = new Set(active.filter(p => p.bilingual).map(p => p.name));
   const vipSet       = new Set(active.filter(p => p.vip).map(p => p.name));
-  const weightMap   = {}; active.forEach(p => { weightMap[p.name] = p.reserve ? 0.5 : 1.0; });
+  const weightMap   = {}; active.forEach(p => { weightMap[p.name] = 1.0; });
 
   // ── Pass 1: split owned vs unassigned ──
   const toAssign = [], alreadyDone = [], oooCases = [], unassignedPool = [];
@@ -1017,16 +1085,52 @@ function runAssignments() {
     if (m) existingCounts[m]++;
   });
 
+  // ── Reserve cases ──
+  // Reserve is a different case record type that lands in the same report.
+  // Finished ones (Implementation Complete) are history and are ignored. Live
+  // ones count toward a specialist's load, and any unowned one is assigned the
+  // moment it exists. If the account also has Integrations cases they go to the
+  // same person, so one specialist runs the whole account.
+  const resCount = {}; specNames.forEach(n => resCount[n] = 0);   // live Reserve cases held, existing + new
+  const homeOf   = {}; active.forEach(p => { homeOf[p.name] = p.reserve ? "res" : "int"; });
+  const RES_QUEUES = new Set(["reserve activations","reserve team case","addons case","integrations activations","default case queue (no assignment)",""]);
+  const liveReserve = reserveRows.filter(r => !/implementation complete|closed|cancel/i.test(String(r[COL.STATUS]||"")));
+  const reserveUnowned = [], reserveOwned = [];
+  liveReserve.forEach(r => {
+    const o = String(r[COL.OWNER]||"").trim().replace(/^\[|\]$/g,"");
+    (RES_QUEUES.has(o.toLowerCase()) ? reserveUnowned : reserveOwned).push(r);
+  });
+  const reserveOwnerTeam = {};      // account -> on-team specialist who already owns its live Reserve case
+  reserveOwned.forEach(r => {
+    const m = matchOwner(r[COL.OWNER], specNames);
+    if (m) {
+      existingCounts[m]++; resCount[m]++;
+      const a = String(r[COL.ACCOUNT]||"").trim();
+      if (a && !reserveOwnerTeam[a]) reserveOwnerTeam[a] = m;
+    }
+  });
+
   const newCounts = {}; specNames.forEach(n => newCounts[n] = 0);
 
   const effLoad = n => ((existingCounts[n]||0) + (newCounts[n]||0)) / (weightMap[n]||1);
   // VIP narrowing is applied FIRST, so for a Segment A / Premier case seniority
   // outranks language — we then look for a bilingual person inside the VIP pool,
   // and if there isn't one we keep the VIP pool and flag the case for review.
-  const pick = (bilOnly, vipOnly) => {
+  // Cross-team mix. A specialist always takes their home team's work; they take
+  // the other team's work only while it stays under the hand-set share of their
+  // total (the sidebar dial). Soft rule: if it would leave nobody, it is ignored.
+  const crossOK = (n, kind) => {
+    if (homeOf[n] === kind) return true;
+    const total = (existingCounts[n]||0) + (newCounts[n]||0);
+    const mine  = kind === "res" ? resCount[n] : total - resCount[n];
+    return (mine + 1) / (total + 1) <= crossShare / 100;
+  };
+  const pick = (bilOnly, vipOnly, kind) => {
+    kind = kind || "int";
     let cands = [...specNames];
     if (vipOnly) { const v = cands.filter(n => vipSet.has(n)); if (v.length) cands = v; }
     if (bilOnly) { const b = cands.filter(n => bilingualSet.has(n)); if (b.length) cands = b; }
+    const ok = cands.filter(n => crossOK(n, kind)); if (ok.length) cands = ok;
     return cands.reduce((a,b) => effLoad(a) <= effLoad(b) ? a : b);
   };
 
@@ -1086,6 +1190,17 @@ function runAssignments() {
   const assignments = [];
   const prio = r => (r._cls && (r._cls.isAddOn || r._cls.isKiosk) ? 2 : 0) + (isVipSegment(r[COL.SEGMENT]) ? 1 : 0);
   const ordered = [...toAssign].sort((a,b) => prio(b) - prio(a));
+
+  // Accounts with both a live Reserve case and new Integrations cases. Plain
+  // round-robin between the two sides so neither group always wins: every other
+  // account follows the specialist who already holds Reserve (experience); the
+  // rest go through normal load balancing (more integrations exposure to Reserve
+  // setups) and their Reserve case is flagged to be moved alongside.
+  let rrToggle = 0;
+  [...new Set(ordered.map(r => String(r[COL.ACCOUNT]||"").trim()))].sort().forEach(a => {
+    if (!a || accountToSpec[a] || !reserveOwnerTeam[a]) return;
+    if (rrToggle++ % 2 === 0) accountToSpec[a] = reserveOwnerTeam[a];
+  });
 
   ordered.forEach(r => {
     const account  = String(r[COL.ACCOUNT]||"").trim();
@@ -1192,6 +1307,62 @@ function runAssignments() {
       "_nonWorkable":             isNonWorkableFn(parentBacklog),
       "_cancelled":               isCancelledFn(String(r[COL.PARENT_STATUS]||"")),
     });
+  });
+
+  // ── Assign unowned Reserve cases (on creation, no install-date wait) ──
+  const resFlagged = [], resSpecs = active.filter(p => p.reserve).map(p => p.name);
+  const resBase = (r, owner, extra) => {
+    const seg = String(r[COL.SEGMENT]||"").trim();
+    return Object.assign({
+      "Assigned To": owner,
+      "Case Number": String(r[COL.CASE_NUM]||"").trim(),
+      "Integration / Product": "Reserve" + (String(r["Product Type"]||"").trim() && String(r["Product Type"]).trim() !== "Reserve" ? " — " + String(r["Product Type"]).trim() : ""),
+      "Account Name": String(r[COL.ACCOUNT]||"").trim(),
+      "Segment": seg, "Case Type": "Reserve", "Created By": String(r[COL.CREATED_BY]||"").trim(),
+      "Account Processing": "", "Install Date": "", "Preferred Language": String(r[COL.PREF_LANG]||"").trim(),
+      "Installer": "", "Status": String(r[COL.STATUS]||"").trim(), "Sub Status": String(r[COL.SUB_STATUS]||"").trim(),
+      "Parent Status": "", "Parent Backlog Status": "", "Backlog Sub Status": "",
+      "Latest Comment": String(r[COL.LATEST_COMMENT]||"").trim(), "Last Processing Date": "",
+      "Last Touch": "", "Days Since Update": "", "Last Modified By": String(r[COL.LAST_MODIFIED_BY]||"").trim(),
+      "_vip": isVipSegment(seg), "_type": "Reserve", "_typeReason": "Reserve case — assigned on creation",
+      "_reserve": true, "_noInstallDate": true,
+    }, extra);
+  };
+  reserveUnowned.forEach(r => {
+    const acct  = String(r[COL.ACCOUNT]||"").trim();
+    const brand = brandKey(acct);
+    const needsBil = acct ? spanishAccounts.has(acct) : isSpanishPref(r[COL.PREF_LANG]);
+    const isVip = isVipSegment(r[COL.SEGMENT]);
+    let who = accountToSpec[acct] || null, shared = !!who;
+    if (!who && brand && brandToSpec[brand] && (brandLoad[brand]?.[brandToSpec[brand]]||0) < BRAND_CASE_CAP) who = brandToSpec[brand];
+    if (who && (!specNames.includes(who) || (needsBil && !bilingualSet.has(who)) || (isVip && vipSet.size && !vipSet.has(who)))) who = null;
+    if (!who) {
+      who = pick(needsBil, isVip, "res");
+    }
+    newCounts[who]++; resCount[who]++;
+    if (acct && !accountToSpec[acct]) accountToSpec[acct] = who;
+    assignments.push(resBase(r, who, {
+      "_reserveShared": shared, "_langUnmet": needsBil && !bilingualSet.has(who),
+      "_vipUnmet": isVip && !vipSet.has(who),
+      "_needsAttention": false, "_overdue": false, "_nonWorkable": false, "_cancelled": false,
+    }));
+  });
+  // Live Reserve cases already owned by someone other than the account's Integrations specialist
+  const integOwner = {};
+  [...alreadyDone, ...assignments.filter(a => !a._reserve).map(a => ({[COL.ACCOUNT]:a["Account Name"], [COL.OWNER]:a["Assigned To"]}))].forEach(r => {
+    const a = String(r[COL.ACCOUNT]||"").trim(), o = String(r[COL.OWNER]||"").trim();
+    if (a && o && !integOwner[a]) integOwner[a] = o;
+  });
+  reserveOwned.forEach(r => {
+    const acct = String(r[COL.ACCOUNT]||"").trim();
+    const io = integOwner[acct]; if (!io) return;
+    const ro = String(r[COL.OWNER]||"").trim();
+    const same = matchOwner(ro, [io]) || ro.toLowerCase() === io.toLowerCase();
+    if (same) return;
+    resFlagged.push(resBase(r, ro, {
+      "_alreadyAssigned": true, "_reserveSplit": true, "_reserveIntegOwner": io,
+      "_needsAttention": false, "_overdue": false,
+    }));
   });
 
   const workload = active.map(p => ({
@@ -1355,7 +1526,7 @@ function runAssignments() {
     }
   });
 
-  lastAssignments = [...assignments, ...flaggedAssigned, ...unassigned];
+  lastAssignments = [...assignments, ...flaggedAssigned, ...resFlagged, ...unassigned];
   lastWorkload    = workload;
   lastOooCases    = oooCases;
   lastUnassigned  = unassigned;
@@ -1368,6 +1539,7 @@ function runAssignments() {
   document.getElementById("s-spanish").textContent   = assignments.filter(a=>["spanish","español","es"].includes(a["Preferred Language"].toLowerCase())).length;
   document.getElementById("s-vip").textContent       = assignments.filter(a=>a._vip).length;
   document.getElementById("s-addon").textContent     = lastAssignments.filter(a=>a._addOn).length;
+  document.getElementById("s-reserve").textContent   = lastAssignments.filter(a=>a._reserve).length;
   document.getElementById("s-kiosk").textContent     = lastAssignments.filter(a=>a._kiosk).length;
   document.getElementById("s-review").textContent    = lastAssignments.filter(a=>a._needsReview).length;
   document.getElementById("s-neglected").textContent = lastAssignments.filter(a => a._neglected).length;
@@ -1396,6 +1568,7 @@ function renderAll() {
   const overdueCount = lastAssignments.filter(a=>a._overdue).length;
 
   scroll.innerHTML = `
+    ${renderReserveBanner()}
     ${renderKioskBanner()}
     ${renderAddOnBanner()}
     ${renderLanguageBanner()}
@@ -1441,6 +1614,7 @@ function renderAll() {
         <option value="Add-On"   ${fType==="Add-On"?"selected":""}>⚡ Add-On — confirmed (tile order)</option>
         <option value="Add-On?"  ${fType==="Add-On?"?"selected":""}>⚡ Add-On? — likely</option>
         <option value="kiosk"    ${fType==="kiosk"?"selected":""}>🚀 Fast-track: Reddie / Kiosk / Opera</option>
+        <option value="Reserve"  ${fType==="Reserve"?"selected":""}>🍽 Reserve cases</option>
         <option value="Review"   ${fType==="Review"?"selected":""}>⚠ Needs review</option>
         <option value="New Install" ${fType==="New Install"?"selected":""}>New Install (on the quote)</option>
         <option value="Standard" ${fType==="Standard"?"selected":""}>Standard</option>
@@ -1524,6 +1698,20 @@ function renderAll() {
 // ─────────────────────────────────────────────
 // ADD-ON PRIORITY BANNER
 // ─────────────────────────────────────────────
+function renderReserveBanner() {
+  const rs = lastAssignments.filter(r => r._reserve);
+  if (!rs.length) return "";
+  const fresh  = rs.filter(r => !r._alreadyAssigned);
+  const shared = fresh.filter(r => r._reserveShared).length;
+  const split  = rs.filter(r => r._reserveSplit);
+  return `<div class="overdue-banner" style="background:#f6f2ff;border-color:var(--purple)">
+    <h3 style="color:var(--purple)">🍽 ${fresh.length} Reserve case${fresh.length===1?"":"s"} assigned on creation</h3>
+    <p style="color:var(--purple)">${shared} sit on accounts that also have Integrations and went to the same specialist; the rest went to Reserve-flagged specialists by lightest load.
+      ${split.length ? split.length + " live Reserve case" + (split.length>1?"s are":" is") + " owned by someone other than the account's Integrations specialist — filter on 🍽 Reserve to review. Existing owners are never moved automatically." : "No live Reserve cases are split from their Integrations owner."}</p>
+    ${split.slice(0,25).map(r => `<span class="warning-case" style="border-color:var(--purple);color:var(--purple)"><strong>${r["Case Number"]}</strong> ${r["Account Name"]} · Reserve: ${r["Assigned To"]} · Integrations: ${r._reserveIntegOwner}</span>`).join("")}
+  </div>`;
+}
+
 function renderKioskBanner() {
   const ks = lastAssignments.filter(r => r._kiosk);
   if (!ks.length) return "";
@@ -1839,7 +2027,7 @@ function autoReassignOoo() {
   const specNames   = active.map(p => p.name);
   const bilingualSet = new Set(active.filter(p => p.bilingual).map(p => p.name));
   const vipSet       = new Set(active.filter(p => p.vip).map(p => p.name));
-  const weightMap   = {}; active.forEach(p => { weightMap[p.name] = p.reserve ? 0.5 : 1.0; });
+  const weightMap   = {}; active.forEach(p => { weightMap[p.name] = 1.0; });
   const counts      = {}; specNames.forEach(n => counts[n] = lastWorkload.find(w=>w.name===n)?.total||0);
   const effLoad = n => counts[n] / (weightMap[n]||1);
   const pick = (bil, vipOnly) => {
@@ -1949,6 +2137,9 @@ function statFilter(type) {
     case "kiosk":
       fType = "kiosk";
       break;
+    case "reserve":
+      fType = "Reserve";
+      break;
     case "review":
       fType = "Review";
       break;
@@ -2013,7 +2204,7 @@ function syncDropdowns() {
 }
 
 function updateStatCardHighlights() {
-  const map = { new:"sc-new", addon:"sc-addon", kiosk:"sc-kiosk", review:"sc-review", spanish:"sc-spanish", vip:"sc-vip",
+  const map = { new:"sc-new", addon:"sc-addon", reserve:"sc-reserve", kiosk:"sc-kiosk", review:"sc-review", spanish:"sc-spanish", vip:"sc-vip",
                 neglected:"sc-neglected", undocumented:"sc-undoc", missingnote:"sc-missnote", overdue:"sc-overdue",
                 nonworkable:"sc-nw", cancelled:"sc-cancelled", ooo:"sc-ooo", unassigned:"sc-unassigned" };
   Object.values(map).forEach(id => { const el = document.getElementById(id); if (el) el.classList.remove("active"); });
@@ -2094,7 +2285,7 @@ function sortBy(thEl) {
 // Until the user picks a column, order the table by urgency:
 // add-ons → review cases → overdue → everything else.
 function defaultSort() {
-  const rank = r => (r._addOn || r._kiosk) ? 0 : r._neglected ? 1 : r._undocumented ? 2 : r._missingNote ? 3
+  const rank = r => (r._addOn || r._kiosk || r._reserve) ? 0 : r._neglected ? 1 : r._undocumented ? 2 : r._missingNote ? 3
     : r._needsReview ? 4 : r._overdue ? 5 : r._unassigned ? 7 : 6;
   filteredRows.sort((a,b) => {
     const d = rank(a) - rank(b);
@@ -2162,7 +2353,7 @@ function rowHtml(r) {
 
   // Case type + the "already processing" marker
   const ty       = r["Case Type"] || "";
-  const tyLabel  = ty === "Add-On" ? "⚡ Add-On" : ty === "Add-On?" ? "⚡ Add-On?" : ty === "Review" ? "⚠ Review" : ty === "Fast-Track" ? "🚀 Fast-Track" : ty;
+  const tyLabel  = ty === "Add-On" ? "⚡ Add-On" : ty === "Add-On?" ? "⚡ Add-On?" : ty === "Review" ? "⚠ Review" : ty === "Fast-Track" ? "🚀 Fast-Track" : ty === "Reserve" ? "🍽 Reserve" : ty;
   const typeCell = ty
     ? `<span class="pill ${typePillClass(ty)}" title="${(r._typeReason||"").replace(/"/g,'&quot;')}">${tyLabel}</span>`
     : `<span style="color:var(--gray-200);font-size:11px">—</span>`;
@@ -2207,7 +2398,7 @@ function rowHtml(r) {
     : r._alreadyAssigned
       ? `<span class="pill pill-gray">${r["Assigned To"]}</span>`
       : `<span class="pill pill-blue">${r["Assigned To"]}</span>`;
-  const rowClass = r._kiosk ? "kiosk-row" : r._addOn ? "addon-row"
+  const rowClass = (r._kiosk || r._reserve) ? "kiosk-row" : r._addOn ? "addon-row"
     : r._neglected ? "attention-row"
     : r._undocumented ? "undoc-row"
     : r._needsReview ? "review-row"
@@ -2351,6 +2542,9 @@ function exportCSV(filteredOnly) {
     if (r._missingNote)  f.push("MISSING NOTE — none written and one is due (" + (r._noteDueReason||"") + ")");
     if (r._awaitingImpl) f.push("Awaiting implementation — parent is in " + (r["Parent Status"]||"an active stage") + " with no install date");
     if (r._addOn)     f.push("ADD-ON — priority");
+    if (r._reserve && r._reserveShared) f.push("RESERVE — account also has Integrations, same specialist");
+    else if (r._reserve && !r._reserveSplit) f.push("RESERVE — assigned on creation");
+    if (r._reserveSplit) f.push("RESERVE SPLIT — Reserve is with " + r["Assigned To"] + ", Integrations is with " + r._reserveIntegOwner + " — consider moving one");
     if (r._kiosk)     f.push("FAST-TRACK (Reddie / Kiosk / Opera) — flagged, assigned on creation");
     if (r._needsReview) f.push("NEEDS REVIEW — " + (r._typeReason||"no activation subject"));
     if (r._continuityBroken) f.push("Account split — a hard rule moved this off the account's existing specialist");
@@ -2376,6 +2570,8 @@ function exportCSV(filteredOnly) {
 // INIT
 // ─────────────────────────────────────────────
 renderTeam();
+setCross(crossShare);
+loadSharedSettings();
 renderDeparted();
 </script>
 </body>
